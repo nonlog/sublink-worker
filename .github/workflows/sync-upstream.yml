@@ -1,0 +1,59 @@
+name: Sync upstream
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "31 */12 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sublink-worker-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync upstream main
+        id: sync
+        env:
+          UPSTREAM_SYNC_DEPLOY_KEY_B64: ${{ secrets.UPSTREAM_SYNC_DEPLOY_KEY_B64 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/7Sageer/sublink-worker.git
+          git fetch upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Fork main is already up to date with upstream/main."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git merge --no-edit upstream/main
+
+          if [ -n "${UPSTREAM_SYNC_DEPLOY_KEY_B64:-}" ]; then
+            key_file="$RUNNER_TEMP/upstream-sync-deploy-key"
+            trap 'rm -f "$key_file"' EXIT
+            umask 077
+            printf '%s' "$UPSTREAM_SYNC_DEPLOY_KEY_B64" | base64 --decode > "$key_file"
+            chmod 600 "$key_file"
+            git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+            export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            git push origin "HEAD:main"
+          else
+            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            git push origin "HEAD:main"
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
